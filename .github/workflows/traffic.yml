@@ -1,138 +1,38 @@
-import asyncio
-import os
-import random
-import sys
+name: Traffic Bot
 
-from playwright.async_api import async_playwright
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/15 * * * *"
 
-TARGETS_FILE = "targets.txt"
-SHOT_DIR = "failures"
-PARALLEL = 4
-DEFAULT_COUNT = 20
-NAV_TIMEOUT = 60_000
-MAX_RUNTIME = 35 * 60  # ka hor timeout-minutes: 40
+concurrency:
+  group: traffic
+  cancel-in-progress: false
 
-UAS = [
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Linux; Android 14; SM-A155F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
-    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
-]
+permissions:
+  contents: read
 
-REFS = ["https://www.google.com/", "https://www.facebook.com/", "https://www.bing.com/"]
-TZS = ["Africa/Nairobi", "Europe/London", "America/New_York", "Asia/Dubai"]
-
-STEALTH = """
-Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-window.chrome = window.chrome || {runtime: {}};
-"""
-
-stats = {"ok": 0, "err": 0}
-
-
-def load_targets():
-    out = []
-    with open(TARGETS_FILE, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            url, _, count = line.partition(",")
-            url = url.strip()
-            if not url:
-                continue
-            try:
-                n = int(count.strip())
-            except ValueError:
-                n = DEFAULT_COUNT
-            out.append((url, max(1, n)))
-    return out
-
-
-async def one(browser, sem, url, i, n):
-    async with sem:
-        ctx = None
-        try:
-            ctx = await browser.new_context(
-                user_agent=random.choice(UAS),
-                viewport={
-                    "width": random.randint(360, 1440),
-                    "height": random.randint(640, 1000),
-                },
-                locale=random.choice(["en-US", "so-SO", "ar-SA"]),
-                timezone_id=random.choice(TZS),
-                extra_http_headers={"Accept-Language": "en-US,en;q=0.9"},
-            )
-            await ctx.add_init_script(STEALTH)
-            page = await ctx.new_page()
-            page.set_default_timeout(NAV_TIMEOUT)
-
-            # referer halkan ayaa la geliyaa, ma aha new_context
-            await page.goto(
-                url,
-                wait_until="domcontentloaded",
-                timeout=NAV_TIMEOUT,
-                referer=random.choice(REFS),
-            )
-            await page.wait_for_timeout(random.randint(4000, 9000))
-            await page.mouse.move(random.randint(50, 600), random.randint(50, 600))
-            for _ in range(random.randint(1, 3)):
-                await page.mouse.wheel(0, random.randint(300, 900))
-                await page.wait_for_timeout(random.randint(800, 2000))
-
-            title = (await page.title())[:60]
-            stats["ok"] += 1
-            print(f"[{i}/{n}] OK  {title}", flush=True)
-        except Exception as e:
-            stats["err"] += 1
-            print(f"[{i}/{n}] ERR {type(e).__name__}: {str(e)[:200]}", flush=True)
-            if ctx is not None and ctx.pages:
-                try:
-                    await ctx.pages[0].screenshot(
-                        path=f"{SHOT_DIR}/{i}-{stats['err']}.png", timeout=15000
-                    )
-                except Exception:
-                    pass
-        finally:
-            if ctx is not None:
-                try:
-                    await ctx.close()
-                except Exception:
-                    pass
-
-
-async def main():
-    os.makedirs(SHOT_DIR, exist_ok=True)
-    targets = load_targets()
-    if not targets:
-        print("targets.txt is empty or unreadable")
-        return 1
-
-    try:
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(
-                args=[
-                    "--disable-blink-features=AutomationControlled",
-                    "--disable-dev-shm-usage",
-                    "--no-sandbox",
-                ]
-            )
-            try:
-                async with asyncio.timeout(MAX_RUNTIME):
-                    for url, n in targets:
-                        print(f"=== {url} x{n}", flush=True)
-                        sem = asyncio.Semaphore(PARALLEL)
-                        await asyncio.gather(
-                            *(one(browser, sem, url, i, n) for i in range(1, n + 1))
-                        )
-            finally:
-                await browser.close()
-    except TimeoutError:
-        print("time budget dhammaaday, run-ka waa la joojiyay")
-
-    print(f"SUMMARY ok={stats['ok']} err={stats['err']}", flush=True)
-    return 0 if stats["ok"] else 1
-
-
-if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: Run bot
+        run: python bot.py
+      - name: Save screenshots
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: failures
+          path: failures/
+          if-no-files-found: ignore
+          retention-days: 3
